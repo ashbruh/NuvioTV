@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <string name="yamtrack_name" translatable="false">Yamtrack</string>
+    <string name="yamtrack_tracking_description">Record what you watch in your own Yamtrack server.</string>
+    <string name="yamtrack_connected_to">Connected: %1$s</string>
+    <string name="yamtrack_connect_title">Connect Yamtrack</string>
+    <string name="yamtrack_connect_subtitle">Use the address you open Yamtrack at, and the API token from Yamtrack\'s Settings → Integrations. Behind an auth proxy, let /api/* through without the proxy sign-in (for password sign-in, /accounts/login/ and /settings/integrations too).</string>
+    <string name="yamtrack_server_placeholder">Server address, like yamtrack.example.com</string>
+    <string name="yamtrack_use_token">API token</string>
+    <string name="yamtrack_use_password">Password</string>
+    <string name="yamtrack_username_placeholder">Username</string>
+    <string name="yamtrack_password_placeholder">Password</string>
+    <string name="yamtrack_token_placeholder">API token</string>
+    <string name="yamtrack_connect">Connect</string>
+    <string name="yamtrack_last_recorded">Last recorded: %1$s</string>
+    <string name="yamtrack_last_failed">Couldn\'t record %1$s. %2$s</string>
+    <string name="yamtrack_disconnect_title">Disconnect Yamtrack?</string>
+    <string name="yamtrack_disconnect_subtitle">Nuvio stops recording what you watch in Yamtrack for this profile. What\'s already in Yamtrack stays there.</string>
+    <string name="yamtrack_error_missing">Fill in the address and your sign-in details.</string>
+    <string name="yamtrack_error_address">That does not look like a web address.</string>
+    <string name="yamtrack_error_not_yamtrack">No Yamtrack server answered at this address.</string>
+    <string name="yamtrack_error_api_disabled">Yamtrack\'s API is turned off. Set API_ENABLED=True on the server and restart it.</string>
+    <string name="yamtrack_error_proxy">A sign-in page answered instead of Yamtrack. Let /api/* bypass your auth proxy, or for password sign-in also /accounts/login/ and /settings/integrations.</string>
+    <string name="yamtrack_error_integrations">Your password worked, but an auth proxy blocked Yamtrack\'s integrations page. Let /settings/integrations bypass the proxy sign-in, or sign in with your API token.</string>
+    <string name="yamtrack_error_credentials">Incorrect username or password.</string>
+    <string name="yamtrack_error_token">Yamtrack did not accept this API token.</string>
+    <string name="yamtrack_error_rate_limited">Too many failed sign-ins. Try again in 15 minutes.</string>
+    <string name="yamtrack_error_request">Could not reach Yamtrack. Check the address and your connection.</string>
+    <string name="yamtrack_error_revoked">Yamtrack no longer accepts this profile\'s token. Connect again.</string>
+</resources>

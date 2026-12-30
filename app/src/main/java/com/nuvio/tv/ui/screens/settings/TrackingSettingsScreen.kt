@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,12 +72,14 @@ fun TrackingSettingsContent(
     traktViewModel: TraktViewModel = hiltViewModel(),
     simklViewModel: SimklSettingsViewModel = hiltViewModel(),
     mdbListViewModel: MdbListTrackerViewModel = hiltViewModel(),
+    yamtrackViewModel: YamtrackSettingsViewModel = hiltViewModel(),
     trackingViewModel: TrackingSettingsViewModel = hiltViewModel(),
     initialFocusRequester: FocusRequester? = null
 ) {
     val traktState by traktViewModel.uiState.collectAsStateWithLifecycle()
     val simklState by simklViewModel.uiState.collectAsStateWithLifecycle()
     val mdbListState by mdbListViewModel.uiState.collectAsStateWithLifecycle()
+    val yamtrackState by yamtrackViewModel.uiState.collectAsStateWithLifecycle()
     val mdbListLibraryLists by mdbListViewModel.libraryLists.collectAsStateWithLifecycle()
     val trackingState by trackingViewModel.uiState.collectAsStateWithLifecycle()
     val rewatchUpgradeRequested by trackingViewModel.rewatchUpgradeRequested.collectAsStateWithLifecycle()
@@ -83,6 +87,7 @@ fun TrackingSettingsContent(
     val traktFocusRequester = initialFocusRequester ?: ownTraktFocusRequester
     val simklFocusRequester = remember { FocusRequester() }
     val mdbListFocusRequester = remember { FocusRequester() }
+    val yamtrackFocusRequester = remember { FocusRequester() }
     val libraryFocusRequester = remember { FocusRequester() }
     val watchProgressFocusRequester = remember { FocusRequester() }
     val continueWatchingFocusRequester = remember { FocusRequester() }
@@ -119,12 +124,14 @@ fun TrackingSettingsContent(
         dismissOnConnected,
         traktState.mode,
         simklState.mode,
-        mdbListState.isConnected
+        mdbListState.isConnected,
+        yamtrackState.isConnected
     ) {
         val connected = when (dismissOnConnected) {
             TrackingProviderId.TRAKT -> traktState.mode == TraktConnectionMode.CONNECTED
             TrackingProviderId.SIMKL -> simklState.mode == SimklConnectionMode.CONNECTED
             TrackingProviderId.MDBLIST -> mdbListState.isConnected
+            TrackingProviderId.YAMTRACK -> yamtrackState.isConnected
             null -> false
         }
         if (activeProvider == dismissOnConnected && connected) {
@@ -142,6 +149,7 @@ fun TrackingSettingsContent(
                 TrackingFocusTarget.TRAKT -> traktFocusRequester.requestFocus()
                 TrackingFocusTarget.SIMKL -> simklFocusRequester.requestFocus()
                 TrackingFocusTarget.MDBLIST -> mdbListFocusRequester.requestFocus()
+                TrackingFocusTarget.YAMTRACK -> yamtrackFocusRequester.requestFocus()
                 TrackingFocusTarget.LIBRARY -> libraryFocusRequester.requestFocus()
                 TrackingFocusTarget.WATCH_PROGRESS -> watchProgressFocusRequester.requestFocus()
                 TrackingFocusTarget.CONTINUE_WATCHING -> continueWatchingFocusRequester.requestFocus()
@@ -157,6 +165,7 @@ fun TrackingSettingsContent(
             TrackingProviderId.TRAKT -> TrackingFocusTarget.TRAKT
             TrackingProviderId.SIMKL -> TrackingFocusTarget.SIMKL
             TrackingProviderId.MDBLIST -> TrackingFocusTarget.MDBLIST
+            TrackingProviderId.YAMTRACK -> TrackingFocusTarget.YAMTRACK
         }
         activeProvider = provider
         disconnectProvider = null
@@ -190,6 +199,11 @@ fun TrackingSettingsContent(
                     mdbListViewModel.onConnect()
                 }
             }
+            TrackingProviderId.YAMTRACK -> {
+                // Yamtrack signs in with typed details, so the dialog stays open until the user closes it.
+                dismissOnConnected = null
+                yamtrackViewModel.clearError()
+            }
         }
     }
 
@@ -208,6 +222,9 @@ fun TrackingSettingsContent(
         onTraktClick = { openProvider(TrackingProviderId.TRAKT) },
         onSimklClick = { openProvider(TrackingProviderId.SIMKL) },
         onMdbListClick = { openProvider(TrackingProviderId.MDBLIST) },
+        yamtrackState = yamtrackState,
+        yamtrackFocusRequester = yamtrackFocusRequester,
+        onYamtrackClick = { openProvider(TrackingProviderId.YAMTRACK) },
         onLibrarySourceClick = {
             restoreFocusTarget = TrackingFocusTarget.LIBRARY
             showLibrarySourceDialog = true
@@ -304,6 +321,22 @@ fun TrackingSettingsContent(
                 }
             )
         }
+        TrackingProviderId.YAMTRACK -> {
+            YamtrackAccountDialog(
+                state = yamtrackState,
+                onConnect = yamtrackViewModel::connect,
+                onDisconnect = {
+                    activeProvider = null
+                    dismissOnConnected = null
+                    disconnectProvider = TrackingProviderId.YAMTRACK
+                },
+                onDismiss = {
+                    yamtrackViewModel.clearError()
+                    activeProvider = null
+                    dismissOnConnected = null
+                }
+            )
+        }
         null -> Unit
     }
 
@@ -318,6 +351,7 @@ fun TrackingSettingsContent(
                     TrackingProviderId.TRAKT -> R.string.trakt_disconnect_title
                     TrackingProviderId.SIMKL -> R.string.simkl_disconnect_title
                     TrackingProviderId.MDBLIST -> R.string.mdblist_disconnect_title
+                    TrackingProviderId.YAMTRACK -> R.string.yamtrack_disconnect_title
                 }
             ),
             subtitle = stringResource(
@@ -325,6 +359,7 @@ fun TrackingSettingsContent(
                     TrackingProviderId.TRAKT -> R.string.trakt_disconnect_subtitle
                     TrackingProviderId.SIMKL -> R.string.simkl_disconnect_subtitle
                     TrackingProviderId.MDBLIST -> R.string.mdblist_disconnect_subtitle
+                    TrackingProviderId.YAMTRACK -> R.string.yamtrack_disconnect_subtitle
                 }
             ),
             width = 520.dp,
@@ -346,6 +381,7 @@ fun TrackingSettingsContent(
                             TrackingProviderId.TRAKT -> traktViewModel.onDisconnectClick()
                             TrackingProviderId.SIMKL -> simklViewModel.onDisconnect()
                             TrackingProviderId.MDBLIST -> mdbListViewModel.onDisconnect()
+                            TrackingProviderId.YAMTRACK -> yamtrackViewModel.disconnect()
                         }
                     },
                     primary = true
@@ -554,6 +590,9 @@ internal fun TrackingSettingsOverview(
     onTraktClick: () -> Unit,
     onSimklClick: () -> Unit,
     onMdbListClick: () -> Unit,
+    yamtrackState: YamtrackSettingsUiState? = null,
+    yamtrackFocusRequester: FocusRequester? = null,
+    onYamtrackClick: () -> Unit = {},
     onLibrarySourceClick: () -> Unit,
     onWatchProgressClick: () -> Unit,
     onContinueWatchingWindowClick: () -> Unit,
@@ -633,6 +672,23 @@ internal fun TrackingSettingsOverview(
                                 .focusRequester(mdbListFocusRequester)
                                 .testTag(TrackingSettingsTestTags.MDBLIST_PROVIDER)
                         )
+                        if (yamtrackState != null) {
+                            val yamtrackPresentation = yamtrackConnectionPresentation(yamtrackState)
+                            SettingsActionRow(
+                                title = stringResource(R.string.yamtrack_name),
+                                subtitle = yamtrackPresentation.subtitle,
+                                value = yamtrackPresentation.value,
+                                valueColor = yamtrackPresentation.color,
+                                leadingIcon = Icons.Filled.TaskAlt,
+                                leadingArtworkSize = 40.dp,
+                                onClick = onYamtrackClick,
+                                modifier = if (yamtrackFocusRequester != null) {
+                                    Modifier.focusRequester(yamtrackFocusRequester)
+                                } else {
+                                    Modifier
+                                }
+                            )
+                        }
                     }
                 }
                 item(key = "tracking_sources") {
@@ -802,7 +858,7 @@ internal fun TrackingSettingsOverview(
     }
 }
 
-private data class TrackingConnectionPresentation(
+internal data class TrackingConnectionPresentation(
     val subtitle: String,
     val value: String,
     val color: Color
@@ -914,6 +970,7 @@ private fun ratingSourceLabel(source: TrackingProviderId?): String = when (sourc
     TrackingProviderId.TRAKT -> stringResource(R.string.trakt_name)
     TrackingProviderId.SIMKL -> stringResource(R.string.simkl_name)
     TrackingProviderId.MDBLIST -> stringResource(R.string.mdblist_name)
+    TrackingProviderId.YAMTRACK -> stringResource(R.string.yamtrack_name)
     null -> stringResource(R.string.trakt_setting_off)
 }
 
@@ -922,6 +979,7 @@ private fun ratingSourceDescription(source: TrackingProviderId): String? = when 
     TrackingProviderId.SIMKL -> stringResource(R.string.tracking_ratings_simkl_description)
     TrackingProviderId.MDBLIST -> stringResource(R.string.tracking_ratings_mdblist_description)
     TrackingProviderId.TRAKT -> stringResource(R.string.tracking_ratings_trakt_description)
+    TrackingProviderId.YAMTRACK -> null
 }
 
 @Composable
@@ -971,6 +1029,7 @@ private enum class TrackingFocusTarget {
     TRAKT,
     SIMKL,
     MDBLIST,
+    YAMTRACK,
     LIBRARY,
     WATCH_PROGRESS,
     CONTINUE_WATCHING,

@@ -1,0 +1,281 @@
+name: "Yamtrack: follow Nuvio TV releases"
+
+# Builds Nuvio TV + the Yamtrack tracker for every Nuvio TV release.
+#
+# Every few hours this checks NuvioMedia/NuvioTV for a release this fork hasn't
+# built yet, merges that release's tag into the `yamtrack` branch, builds the
+# signed APKs (one per ABI, plus a universal one) and publishes them here as the
+# latest release. The app's updater follows this fork's releases, and
+#   https://github.com/<this fork>/releases/latest/download/NuvioTV-Yamtrack.apk
+# always points at the newest universal APK (for Downloader on Android TV).
+#
+# Needs the signing key as secrets (it must stay the same, or updates won't
+# install over the previous build): NUVIO_RELEASE_KEYSTORE_BASE64,
+# NUVIO_RELEASE_KEY_ALIAS, NUVIO_RELEASE_KEY_PASSWORD, NUVIO_RELEASE_STORE_PASSWORD.
+# Optional: NUVIO_TV_LOCAL_PROPERTIES_BASE64, a base64 local.properties with your
+# own TMDB, Trakt, Simkl or MDBList keys. Nuvio accounts use the official server.
+#
+# The Yamtrack code lives in its own files plus a few hooks, so merges are
+# normally clean. If one conflicts, the run fails with the conflicting files in
+# its summary and publishes nothing; the previous build stays the newest.
+on:
+  schedule:
+    - cron: "11 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Nuvio TV release tag to build (default - the newest release)
+        required: false
+        type: string
+      rebuild:
+        description: Build again even if this tag already has a Yamtrack build
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: yamtrack-follow
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPOSITORY: NuvioMedia/NuvioTV
+  BRANCH: yamtrack
+  NUVIO_SERVER: https://api.nuvio.tv
+
+jobs:
+  plan:
+    name: Find a new Nuvio TV release
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      index: ${{ steps.plan.outputs.index }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      INPUT_TAG: ${{ inputs.tag }}
+      REBUILD: ${{ inputs.rebuild }}
+    steps:
+      # A fork inherits Nuvio's own release, PR and triage workflows. They need
+      # Nuvio's secrets and would publish or comment under this fork's name,
+      # so only this fork's yamtrack-* workflows stay on.
+      - name: Keep only this fork's workflows on
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/actions/workflows?per_page=100" \
+            --jq '.workflows[] | select(.state == "active") | [.id, .path] | @tsv' |
+          while IFS=$'\t' read -r id path; do
+            case "${path}" in
+              .github/workflows/yamtrack-*) ;;
+              .github/workflows/*)
+                gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/${id}/disable" >/dev/null
+                echo "Disabled ${path}" ;;
+            esac
+          done
+
+      - name: Pick the release to build
+        id: plan
+        run: |
+          set -euo pipefail
+          tag="$(printf '%s' "${INPUT_TAG:-}" | tr -d '[:space:]')"
+          if [[ -z "${tag}" ]]; then
+            tag="$(gh api "repos/${UPSTREAM_REPOSITORY}/releases?per_page=30" \
+              --jq '[.[] | select(.draft == false)
+                         | select(any(.assets[]; .name | test("\\.apk$")))][0].tag_name')"
+          fi
+          if [[ -z "${tag}" || "${tag}" == "null" ]]; then
+            echo "No published Nuvio TV release found." >&2
+            exit 1
+          fi
+          if [[ ! "${tag}" =~ ^[0-9A-Za-z][0-9A-Za-z._-]*$ ]]; then
+            echo "Unexpected tag name: ${tag}" >&2
+            exit 1
+          fi
+          # Nuvio TV's updater compares tags as semantic versions, so this fork's
+          # build number goes in as its own dotted part: 1.2.0-beta.11.yamtrack.1.
+          if [[ "${tag}" == *-* ]]; then prefix="${tag}.yamtrack."; else prefix="${tag}-yamtrack."; fi
+          built="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq "[.[] | select(.tag_name | startswith(\"${prefix}\"))] | length")"
+          build=true
+          if (( built > 0 )) && [[ "${REBUILD:-false}" != "true" ]]; then
+            build=false
+            echo "Nuvio TV ${tag} already has a Yamtrack build."
+          fi
+          {
+            echo "build=${build}"
+            echo "tag=${tag}"
+            echo "version=${prefix}$(( built + 1 ))"
+            echo "index=$(( built + 1 ))"
+          } >> "${GITHUB_OUTPUT}"
+
+  merge:
+    name: Merge ${{ needs.plan.outputs.tag }}
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.merge.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.BRANCH }}
+          fetch-depth: 0
+
+      - name: Merge the release into ${{ env.BRANCH }}
+        id: merge
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --no-tags "https://github.com/${UPSTREAM_REPOSITORY}" "refs/tags/${TAG}:refs/tags/upstream-${TAG}"
+          if git merge-base --is-ancestor "upstream-${TAG}" HEAD; then
+            echo "${TAG} is already merged."
+          elif ! git merge --no-edit -m "Merge Nuvio TV ${TAG}" "upstream-${TAG}"; then
+            conflicts="$(git diff --name-only --diff-filter=U)"
+            {
+              echo "### Merging Nuvio TV ${TAG} conflicts with the Yamtrack changes"
+              echo
+              echo "Nothing was published. Conflicting files:"
+              echo
+              printf -- '- `%s`\n' ${conflicts}
+            } >> "${GITHUB_STEP_SUMMARY}"
+            echo "::error title=Merge conflict::Nuvio TV ${TAG} conflicts with the Yamtrack changes in: $(echo ${conflicts})"
+            exit 1
+          else
+            git push origin "HEAD:${BRANCH}"
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
+
+  build:
+    name: Build ${{ needs.plan.outputs.version }}
+    needs: [plan, merge]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      INDEX: ${{ needs.plan.outputs.index }}
+      LOCAL_PROPERTIES_BASE64: ${{ secrets.NUVIO_TV_LOCAL_PROPERTIES_BASE64 }}
+      RELEASE_KEYSTORE_BASE64: ${{ secrets.NUVIO_RELEASE_KEYSTORE_BASE64 }}
+      RELEASE_KEY_ALIAS: ${{ secrets.NUVIO_RELEASE_KEY_ALIAS }}
+      RELEASE_KEY_PASSWORD: ${{ secrets.NUVIO_RELEASE_KEY_PASSWORD }}
+      RELEASE_STORE_PASSWORD: ${{ secrets.NUVIO_RELEASE_STORE_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.merge.outputs.sha }}
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Configure build properties
+        run: |
+          set -euo pipefail
+          for name in RELEASE_KEYSTORE_BASE64 RELEASE_KEY_ALIAS RELEASE_KEY_PASSWORD RELEASE_STORE_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error title=Signing key missing::Add the NUVIO_${name} secret to this repository (see the top of this workflow)."
+              exit 1
+            fi
+          done
+          if [[ -n "${LOCAL_PROPERTIES_BASE64}" ]]; then
+            printf '%s' "${LOCAL_PROPERTIES_BASE64}" | base64 --decode > local.properties
+            sed -i -E '/^[[:space:]]*(sdk\.dir|NUVIO_RELEASE_[A-Z_]+)[[:space:]]*=/d' local.properties
+          else
+            : > local.properties
+          fi
+          keystore="${RUNNER_TEMP}/nuviotv-yamtrack.jks"
+          printf '%s' "${RELEASE_KEYSTORE_BASE64}" | base64 --decode > "${keystore}"
+          {
+            echo
+            echo "NUVIO_RELEASE_STORE_FILE=${keystore}"
+            echo "NUVIO_RELEASE_KEY_ALIAS=${RELEASE_KEY_ALIAS}"
+            echo "NUVIO_RELEASE_KEY_PASSWORD=${RELEASE_KEY_PASSWORD}"
+            echo "NUVIO_RELEASE_STORE_PASSWORD=${RELEASE_STORE_PASSWORD}"
+          } >> local.properties
+          # Nuvio accounts: the official server publishes its address and public
+          # client key at /.well-known/nuvio. A NUVIO_SUPABASE_URL of your own wins.
+          if ! grep -Eq '^[[:space:]]*NUVIO_SUPABASE_URL[[:space:]]*=[[:space:]]*[^[:space:]]' local.properties; then
+            curl -fsS --retry 5 --retry-all-errors --max-time 30 \
+              -o "${RUNNER_TEMP}/nuvio-server.json" "${NUVIO_SERVER}/.well-known/nuvio"
+            python3 .github/scripts/yamtrack-nuvio-server.py "${NUVIO_SERVER}" "${RUNNER_TEMP}/nuvio-server.json" >> local.properties
+          fi
+
+      - name: Set this build's version
+        run: |
+          set -euo pipefail
+          code="$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)"
+          [[ -n "${code}" ]] || { echo "Could not read versionCode." >&2; exit 1; }
+          sed -i -E "0,/^([[:space:]]*)versionCode = [0-9]+/s//\1versionCode = $(( code * 100 + INDEX ))/" app/build.gradle.kts
+          sed -i -E "0,/^([[:space:]]*)versionName = \"[^\"]*\"/s//\1versionName = \"${VERSION}\"/" app/build.gradle.kts
+          grep -nE '^[[:space:]]*version(Code|Name) =' app/build.gradle.kts | head -n 2
+
+      - name: Fetch the Usenet sidecars
+        run: |
+          python3 native/usenet/scripts/fetch_prebuilts.py
+          python3 native/usenet/scripts/check_prebuilts.py
+
+      - name: Build the release APKs
+        run: ./gradlew :app:assembleFullRelease --stacktrace
+
+      - name: Collect the APKs
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          for apk in app/build/outputs/apk/full/release/*.apk; do
+            name="$(basename "${apk}" .apk)"
+            abi="$(printf '%s' "${name}" | grep -oE 'armeabi-v7a|arm64-v8a|x86_64|x86|universal' | head -n 1 || true)"
+            cp "${apk}" "out/NuvioTV-${VERSION}-${abi:-universal}.apk"
+          done
+          universal="$(ls out/*-universal.apk | head -n 1)"
+          [[ -n "${universal}" ]] || { echo "No universal APK was produced." >&2; exit 1; }
+          cp "${universal}" out/NuvioTV-Yamtrack.apk
+          ls -lh out
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tv-apks
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish ${{ needs.plan.outputs.version }}
+    needs: [plan, merge, build]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      SHA: ${{ needs.merge.outputs.sha }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: tv-apks
+          path: release
+
+      - name: Create the release
+        run: |
+          set -euo pipefail
+          (cd release && sha256sum *.apk > SHA256SUMS.txt)
+          {
+            echo "Nuvio TV ${TAG} with the Yamtrack tracker."
+            echo
+            echo "Built from [NuvioMedia/NuvioTV ${TAG}](https://github.com/${UPSTREAM_REPOSITORY}/releases/tag/${TAG}) merged with this fork's \`${BRANCH}\` branch. See its release notes for what's new in Nuvio."
+            echo
+            echo "Connect Yamtrack in Settings → Tracking. Your server needs Yamtrack 0.27 or newer with \`API_ENABLED=True\`."
+            echo
+            echo "On Android TV, Downloader can install the newest build from https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/NuvioTV-Yamtrack.apk. This build is signed with this fork's own key, so uninstall the official Nuvio TV app before the first install."
+          } > notes.md
+          # Always marked latest, so the Downloader link above follows each new build.
+          gh release create --repo "${GITHUB_REPOSITORY}" "${VERSION}" \
+            --target "${SHA}" --title "${VERSION}" --notes-file notes.md --latest release/*
